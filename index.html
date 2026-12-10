@@ -125,6 +125,23 @@
     background: linear-gradient(180deg,#8df6ff,#33d3ff);
     border-color: #9df8ff; box-shadow: 0 0 14px rgba(70,225,255,.6);
   }
+
+  /* ---------- instrument chips ---------- */
+  .row.col { flex-direction: column; align-items: flex-start; gap: 9px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chips button {
+    font: inherit; font-size: 12px; letter-spacing: .05em;
+    padding: 6px 11px; cursor: pointer; color: #9fd0ff;
+    background: rgba(120,240,255,.06);
+    border: 1px solid rgba(120,240,255,.22); border-radius: 8px;
+    transition: .16s;
+  }
+  .chips button:hover { background: rgba(120,240,255,.15); }
+  .chips button.on {
+    color: #02121c; font-weight: 700;
+    background: linear-gradient(180deg,#c9a7ff,#8f6bff);
+    border-color: #d3bcff; box-shadow: 0 0 14px rgba(150,110,255,.55);
+  }
   .foot { display: flex; gap: 10px; margin-top: 20px; }
   .btn {
     flex: 1; font: inherit; font-size: 13px; font-weight: 700; letter-spacing: .12em;
@@ -152,7 +169,8 @@
   <div class="keys">
     <b>W</b><b>A</b><b>S</b><b>D</b> / <b>← ↑ ↓ →</b> to fly &nbsp;·&nbsp; <b>Mouse / Touch</b> to steer<br>
     Dodge the red cubes &nbsp;·&nbsp; Grab the gold orbs<br>
-    <span style="color:#ffd76a">Each click / tap = <b style="color:#ffe9a8">+10</b> points</span>
+    <span style="color:#ffd76a">Each click / tap = <b style="color:#ffe9a8">+10</b> points</span><br>
+    <span style="color:#c6a8ff">點哪響哪 · 橫向 7 格 = <b style="color:#e2d0ff">d r m f s l t</b> · 上下 3 段換八度</span>
   </div>
   <div class="keys pulse" style="margin-top:30px;color:#7df9ff">CLICK OR PRESS SPACE TO START</div>
   <div class="keys" style="margin-top:10px;color:#5f86a8;font-size:11px">⚙ 右下角可調音量 / 特效</div>
@@ -179,6 +197,11 @@
         <input id="setSfx" type="range" min="0" max="100" step="1" value="70">
         <span class="val" id="valSfx">70</span>
       </div>
+    </div>
+
+    <div class="row col">
+      <div class="label">點擊樂器<small>INSTRUMENT ON TAP</small></div>
+      <div class="chips" id="chipsInst"></div>
     </div>
 
     <div class="row">
@@ -316,7 +339,7 @@ function ringAlpha(z) {
    SETTINGS  (persisted)
    ============================================================ */
 const SET_KEY = 'neonTunnelSettings.v1';
-const SET = { bgm: 0.55, sfx: 0.7, fx: 2, shake: true };
+const SET = { bgm: 0.55, sfx: 0.7, fx: 2, shake: true, inst: 'piano' };
 
 function loadSettings() {
   try {
@@ -325,6 +348,7 @@ function loadSettings() {
     if (typeof s.sfx  === 'number') SET.sfx  = clamp(s.sfx, 0, 1);
     if (typeof s.fx   === 'number') SET.fx   = clamp(Math.round(s.fx), 0, 2);
     if (typeof s.shake === 'boolean') SET.shake = s.shake;
+    if (typeof s.inst === 'string') SET.inst = s.inst;
   } catch (e) {}
 }
 function saveSettings() {
@@ -335,6 +359,25 @@ function saveSettings() {
 const FX_TRAIL_MAX   = [0, 22, TRAIL_MAX];
 const FX_EXHAUST_INT = [0.075, 0.030, 0.018];
 const FX_DEATH_COUNT = [22, 45, 70];
+
+/* ============================================================
+   音階 / 樂器
+   按畫面位置決定音高：橫向 7 格 = d r m f s l t，縱向 3 段 = 低/中/高八度
+   ============================================================ */
+const SCALE     = [0, 2, 4, 5, 7, 9, 11];   // 大調音階（半音）
+const DEGREE    = ['d', 'r', 'm', 'f', 's', 'l', 't'];
+const BASE_MIDI = 60;                        // C4 = 中央 Do
+
+const INSTRUMENTS = [
+  { id: 'piano',   name: '鋼琴' },
+  { id: 'epiano',  name: '電鋼' },
+  { id: 'bell',    name: '鐘琴' },
+  { id: 'marimba', name: '木琴' },
+  { id: 'pluck',   name: '撥弦' },
+  { id: 'flute',   name: '笛' },
+  { id: 'chip',    name: '8-bit' }
+];
+const INST_IDS = INSTRUMENTS.map(i => i.id);
 
 /* ============================================================
    AUDIO  (BGM element + WebAudio SFX)
@@ -351,7 +394,18 @@ const Sfx = (() => {
       ac  = new AC();
       out = ac.createGain();
       out.gain.value = SET.sfx;
-      out.connect(ac.destination);
+      /* 軟壓縮，連點很多音也不會爆音 */
+      if (ac.createDynamicsCompressor) {
+        const comp = ac.createDynamicsCompressor();
+        comp.threshold.value = -14;
+        comp.knee.value = 22;
+        comp.ratio.value = 6;
+        comp.attack.value = 0.003;
+        comp.release.value = 0.25;
+        out.connect(comp).connect(ac.destination);
+      } else {
+        out.connect(ac.destination);
+      }
     }
     if (ac.state === 'suspended') ac.resume();
     return ac;
@@ -397,10 +451,77 @@ const Sfx = (() => {
     src.start(t0);
     tone(72, 0.55, 'sine', 0.5, 32);
   }
+  /* --- 樂器發聲：midi 音高 + 音色 --- */
+  function note(midi, inst) {
+    if (!init() || SET.sfx <= 0.001) return;
+    const f  = 440 * Math.pow(2, (midi - 69) / 12);
+    const t0 = ac.currentTime + 0.001;
+    const key = INST_IDS.indexOf(inst) >= 0 ? inst : 'piano';
+
+    const mk = (type, ratio, gain, dur, o) => {
+      o = o || {};
+      const os = ac.createOscillator();
+      const g  = ac.createGain();
+      os.type = type;
+      os.frequency.setValueAtTime(f * ratio, t0);
+      if (o.glide) os.frequency.exponentialRampToValueAtTime(f * o.glide, t0 + dur);
+      if (o.detune) os.detune.setValueAtTime(o.detune, t0);
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.exponentialRampToValueAtTime(Math.max(0.0002, gain), t0 + (o.atk || 0.006));
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+      os.connect(g);
+      let tail = g;
+      if (o.cutoff) {
+        const lp = ac.createBiquadFilter();
+        lp.type = 'lowpass';
+        lp.frequency.setValueAtTime(o.cutoff, t0);
+        if (o.cutTo) lp.frequency.exponentialRampToValueAtTime(o.cutTo, t0 + dur * 0.8);
+        g.connect(lp);
+        tail = lp;
+      }
+      tail.connect(out);
+      os.start(t0);
+      os.stop(t0 + dur + 0.05);
+    };
+
+    switch (key) {
+      case 'epiano':
+        mk('sine',    1,    0.24, 1.10, { atk: 0.006 });
+        mk('sine',    2.01, 0.055, 0.80, { atk: 0.008 });
+        mk('triangle',3,    0.02, 0.45);
+        break;
+      case 'bell':
+        mk('sine', 1,    0.20, 2.00, { atk: 0.002 });
+        mk('sine', 2.76, 0.085, 1.50);
+        mk('sine', 5.40, 0.03, 0.80);
+        break;
+      case 'marimba':
+        mk('sine', 1, 0.28, 0.38, { atk: 0.003 });
+        mk('sine', 4, 0.06, 0.16);
+        break;
+      case 'pluck':
+        mk('sawtooth', 1,     0.15, 0.50, { cutoff: 5200, cutTo: 420, atk: 0.004 });
+        mk('square',   1.005, 0.05, 0.40, { cutoff: 3000, cutTo: 300 });
+        break;
+      case 'flute':
+        mk('sine',     1, 0.22, 0.85, { atk: 0.055 });
+        mk('triangle', 2, 0.035, 0.55, { atk: 0.05 });
+        break;
+      case 'chip':
+        mk('square', 1, 0.12, 0.20, { atk: 0.002 });
+        mk('square', 2, 0.03, 0.12);
+        break;
+      default: /* piano */
+        mk('triangle', 1, 0.22, 1.25, { cutoff: 4200, atk: 0.004 });
+        mk('sine',     2, 0.07, 0.95);
+        mk('sine',     3, 0.025, 0.60);
+    }
+  }
+
   function ui() { if (init()) tone(660, 0.06, 'square', 0.06, 520); }
   function start() { if (init()) { tone(330, 0.12, 'triangle', 0.16, 660); tone(660, 0.20, 'triangle', 0.14, 990, 0.10); } }
 
-  return { init, setVol, pickup, crash, ui, start };
+  return { init, setVol, pickup, crash, ui, start, note };
 })();
 
 /* --- BGM --- */
@@ -679,11 +800,24 @@ function updateTrail(dt) {
    ============================================================ */
 const CLICK_SCORE = 10;
 
+/* 畫面位置 → 音高：橫向 7 格 = d r m f s l t，縱向 3 段 = 低 / 中 / 高八度 */
+function noteAt(sx, sy) {
+  const col  = clamp(Math.floor((sx / Math.max(1, W)) * 7), 0, 6);
+  const band = sy < H / 3 ? 1 : (sy > (H * 2) / 3 ? -1 : 0);
+  return {
+    col,
+    band,
+    deg:  DEGREE[col],
+    midi: BASE_MIDI + SCALE[col] + band * 12
+  };
+}
+
 function awardClick(sx, sy) {
   state.score += CLICK_SCORE;
-  state.pops.push({ sx, sy, life: 1, vy: -52 });
+  const n = noteAt(sx, sy);
+  Sfx.note(n.midi, SET.inst);
+  state.pops.push({ sx, sy, life: 1, vy: -52, deg: n.deg, col: n.col, band: n.band });
   if (state.pops.length > 16) state.pops.shift();
-  Sfx.ui();
 }
 
 function updatePops(dt) {
@@ -1239,19 +1373,37 @@ function drawPops() {
   ctx.save();
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.font = '800 22px "Segoe UI", system-ui, sans-serif';
   for (let i = 0; i < state.pops.length; i++) {
     const p = state.pops[i];
     const a = clamp(p.life, 0, 1);
     const s = 0.8 + 0.35 * (1 - a);
+
     ctx.save();
     ctx.globalAlpha = a;
     ctx.translate(p.sx, p.sy);
     ctx.scale(s, s);
-    ctx.fillStyle = '#9df8ff';
+
+    /* 唱名（顏色隨音高變化，高八度上面加一點） */
+    const hue = 185 + p.col * 20;
+    const li  = p.band > 0 ? 82 : (p.band < 0 ? 58 : 70);
+    ctx.font = '800 30px "Segoe UI", system-ui, sans-serif';
+    ctx.fillStyle = 'hsl(' + hue.toFixed(0) + ', 100%, ' + li + '%)';
+    ctx.shadowColor = 'hsl(' + hue.toFixed(0) + ', 100%, 60%)';
+    ctx.shadowBlur = 20;
+    ctx.fillText(p.deg, 0, 0);
+    if (p.band !== 0) {
+      ctx.beginPath();
+      ctx.arc(0, p.band > 0 ? -22 : 22, 2.6, 0, 6.2832);
+      ctx.fill();
+    }
+
+    /* +10 */
+    ctx.font = '700 14px "Segoe UI", system-ui, sans-serif';
+    ctx.fillStyle = 'rgba(200, 250, 255, 0.9)';
     ctx.shadowColor = '#3ef0ff';
-    ctx.shadowBlur = 18;
-    ctx.fillText('+' + CLICK_SCORE, 0, 0);
+    ctx.shadowBlur = 12;
+    ctx.fillText('+' + CLICK_SCORE, 0, 24);
+
     ctx.restore();
   }
   ctx.restore();
@@ -1270,6 +1422,23 @@ const segFxEl      = document.getElementById('segFx');
 const segShakeEl   = document.getElementById('segShake');
 const bestValEl    = document.getElementById('bestVal');
 
+/* --- 樂器選擇 chips --- */
+const chipsInstEl = document.getElementById('chipsInst');
+const instButtons = INSTRUMENTS.map(inst => {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.dataset.v = inst.id;
+  b.textContent = inst.name;
+  b.addEventListener('click', () => {
+    SET.inst = inst.id;
+    saveSettings();
+    syncSettingsUI();
+    Sfx.note(BASE_MIDI, inst.id);   // 試聽 Do
+  });
+  chipsInstEl.appendChild(b);
+  return b;
+});
+
 let settingsOpen = false;
 let resumeAfter  = false;
 
@@ -1280,6 +1449,7 @@ function syncSettingsUI() {
   valSfxEl.textContent = Math.round(SET.sfx * 100);
   for (const b of segFxEl.children)    b.classList.toggle('on', Number(b.dataset.v) === SET.fx);
   for (const b of segShakeEl.children) b.classList.toggle('on', (Number(b.dataset.v) === 1) === SET.shake);
+  for (const b of instButtons)         b.classList.toggle('on', b.dataset.v === SET.inst);
   bestValEl.textContent = String(state.best);
 }
 
