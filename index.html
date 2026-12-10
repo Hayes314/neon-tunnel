@@ -151,7 +151,8 @@
   <div class="sub">3D Endless Runner</div>
   <div class="keys">
     <b>W</b><b>A</b><b>S</b><b>D</b> / <b>← ↑ ↓ →</b> to fly &nbsp;·&nbsp; <b>Mouse / Touch</b> to steer<br>
-    Dodge the red cubes &nbsp;·&nbsp; Grab the gold orbs
+    Dodge the red cubes &nbsp;·&nbsp; Grab the gold orbs<br>
+    <span style="color:#ffd76a">Each click / tap = <b style="color:#ffe9a8">+10</b> points</span>
   </div>
   <div class="keys pulse" style="margin-top:30px;color:#7df9ff">CLICK OR PRESS SPACE TO START</div>
   <div class="keys" style="margin-top:10px;color:#5f86a8;font-size:11px">⚙ 右下角可調音量 / 特效</div>
@@ -465,6 +466,7 @@ const state = {
   obstacles: [],
   orbs: [],
   particles: [],
+  pops: [],               // ← 「+10」點擊提示
   trail: [],              // ← ship trail samples
   exhaustTimer: 0,
   nextSpawn: 0,
@@ -519,6 +521,8 @@ canvas.addEventListener('pointerdown', e => {
   dragging = true;
   try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
   setPointerFromEvent(e);
+  awardClick(e.clientX - canvas.getBoundingClientRect().left,
+             e.clientY - canvas.getBoundingClientRect().top);
 });
 
 canvas.addEventListener('pointermove', e => {
@@ -543,6 +547,7 @@ function startGame() {
   state.obstacles.length = 0;
   state.orbs.length = 0;
   state.particles.length = 0;
+  state.pops.length = 0;
   state.trail.length = 0;          // ← reset trail
   state.exhaustTimer = 0;
   state.nextSpawn = 150;
@@ -669,8 +674,32 @@ function updateTrail(dt) {
   if (tr.length > max) tr.splice(0, tr.length - max);
 }
 
+/* ============================================================
+   點擊計分
+   ============================================================ */
+const CLICK_SCORE = 10;
+
+function awardClick(sx, sy) {
+  state.score += CLICK_SCORE;
+  state.pops.push({ sx, sy, life: 1, vy: -52 });
+  if (state.pops.length > 16) state.pops.shift();
+  Sfx.ui();
+}
+
+function updatePops(dt) {
+  const arr = state.pops;
+  for (let i = arr.length - 1; i >= 0; i--) {
+    const p = arr[i];
+    p.life -= dt / 0.75;
+    if (p.life <= 0) { arr.splice(i, 1); continue; }
+    p.sy += p.vy * dt;
+    p.vy *= Math.pow(0.2, dt);
+  }
+}
+
 function update(dt) {
   state.time += dt;
+  updatePops(dt);
 
   /* ---------- title ---------- */
   if (state.mode === 'title') {
@@ -694,7 +723,7 @@ function update(dt) {
   state.speed = 95 + Math.min(165, state.travel * 0.018);
   const dz = state.speed * dt;
   state.travel += dz;
-  state.score += dz * 0.1;
+  /* 分數不再隨距離增加，改由「點擊」給分（見 awardClick） */
 
   const p = state.player;
   const prevX = p.x;
@@ -1198,7 +1227,34 @@ function render() {
   drawParticles();
   ctx.restore();
 
+  drawPops();
   drawHUD();
+}
+
+/* ============================================================
+   RENDER — 點擊「+10」提示
+   ============================================================ */
+function drawPops() {
+  if (!state.pops.length) return;
+  ctx.save();
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = '800 22px "Segoe UI", system-ui, sans-serif';
+  for (let i = 0; i < state.pops.length; i++) {
+    const p = state.pops[i];
+    const a = clamp(p.life, 0, 1);
+    const s = 0.8 + 0.35 * (1 - a);
+    ctx.save();
+    ctx.globalAlpha = a;
+    ctx.translate(p.sx, p.sy);
+    ctx.scale(s, s);
+    ctx.fillStyle = '#9df8ff';
+    ctx.shadowColor = '#3ef0ff';
+    ctx.shadowBlur = 18;
+    ctx.fillText('+' + CLICK_SCORE, 0, 0);
+    ctx.restore();
+  }
+  ctx.restore();
 }
 
 /* ============================================================
